@@ -41,6 +41,19 @@ Every real-world API annoyance combined into one server.
 | `/nightmare/orders` | Offset | Rate limiting (5 req/10s) + mixed-type `metadata` field |
 | `/nightmare/events` | Link header | `payload` is stringified JSON with schema drift |
 
+### Hell Mode (`/hell/*`)
+
+Real-world API horrors that break connectors built by humans.
+
+- **Auth:** HMAC-SHA256 request signing (same as Nightmare mode)
+- **Endpoints:**
+
+| Endpoint | Pagination | The Horror |
+|----------|-----------|-----------|
+| `/hell/customers` | Cursor | Soft deletes with NO `updated_at` — incremental syncs miss GDPR-sensitive data |
+| `/hell/orders` | Cursor + eventual consistency | Same cursor returns records in different order on each call — silent data duplication risk |
+| `/hell/events` | Link header | `amount` field returns int/string/null randomly — type inference breaks |
+
 ## Authentication
 
 ### Easy Mode — Bearer Token
@@ -134,6 +147,31 @@ The `payload` field is a JSON string (not an object). Parse it to get the actual
 
 ### 4. Rate Limiting (orders)
 Nightmare `/orders` is rate-limited to 5 requests per 10-second window per client. Exceeding returns `429` with a `Retry-After` header.
+
+## Hell Mode Challenges
+
+### 1. Soft Deletes Without Updated Timestamps (customers)
+~15% of records are marked `is_deleted: true`. **Critical:** deleted records have NO `updated_at` field. This means incremental syncs (which typically query `WHERE updated_at > last_sync`) will completely miss deletions. Your connector must handle:
+- Hard delete detection without relying on `updated_at`
+- GDPR compliance (showing stale user data)
+- A full reconciliation strategy or explicit deletion query
+
+### 2. Eventual Consistency (orders)
+The same cursor returns records in different order across calls. This simulates eventual consistency in distributed databases (like Stripe Events API). Your connector must:
+- Detect and deduplicate records that reappear in different positions
+- Handle the cursor "jumping" to different places
+- Avoid loading the same record twice thinking it's new data
+
+### 3. Random Type Drift (events)
+The `amount` field returns:
+- `123` (integer) on call 1
+- `"456"` (string) on call 2
+- `null` on call 3
+
+Your connector must:
+- Auto-cast types without losing data
+- Detect the schema drift
+- Not assume the first value's type is definitive
 
 ## Data
 

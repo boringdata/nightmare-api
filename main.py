@@ -15,7 +15,14 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from auth import BEARER_TOKEN, HMAC_SECRET, verify_bearer, verify_hmac
-from data import generate_customers, generate_events, generate_orders
+from data import (
+    generate_customers,
+    generate_events,
+    generate_orders,
+    generate_hell_customers,
+    generate_hell_orders,
+    generate_hell_events,
+)
 
 # ---------------------------------------------------------------------------
 # Config
@@ -42,6 +49,14 @@ EASY_EVENTS = generate_events(EASY_EVENT_COUNT, EASY_CUSTOMER_COUNT, nightmare=F
 NIGHTMARE_CUSTOMERS = generate_customers(NIGHTMARE_CUSTOMER_COUNT, nightmare=True)
 NIGHTMARE_ORDERS = generate_orders(NIGHTMARE_ORDER_COUNT, NIGHTMARE_CUSTOMER_COUNT, nightmare=True)
 NIGHTMARE_EVENTS = generate_events(NIGHTMARE_EVENT_COUNT, NIGHTMARE_CUSTOMER_COUNT, nightmare=True)
+
+# Hell mode: real-world API horrors
+HELL_CUSTOMERS = generate_hell_customers(NIGHTMARE_CUSTOMER_COUNT)
+HELL_ORDERS = generate_hell_orders(NIGHTMARE_ORDER_COUNT, NIGHTMARE_CUSTOMER_COUNT)
+HELL_EVENTS = generate_hell_events(NIGHTMARE_EVENT_COUNT, NIGHTMARE_CUSTOMER_COUNT)
+
+# Eventual consistency: track query counter to return different data per cursor
+_hell_orders_query_counter: dict[str, int] = {}
 
 # ---------------------------------------------------------------------------
 # Rate limiter state (in-memory, per-client)
@@ -274,6 +289,91 @@ def nightmare_events(request: Request, page: int = Query(1, ge=1)):
         links.append(f'<{prev_url}>; rel="prev"')
     links.append(f'</nightmare/events?page={total_pages}>; rel="last"')
     links.append(f'</nightmare/events?page=1>; rel="first"')
+    headers["Link"] = ", ".join(links)
+
+    return JSONResponse(
+        content={"data": page_data, "page": page, "total_pages": total_pages},
+        headers=headers,
+    )
+
+
+# ===========================================================================
+# HELL MODE - Real-world API horrors that break connectors
+# ===========================================================================
+
+# --- Customers: soft deletes (no updated_at on deleted records) ---
+@app.get("/hell/customers")
+def hell_customers(request: Request, cursor: int = Query(0, ge=0)):
+    verify_hmac(request)
+    start = cursor
+    end = min(start + PAGE_SIZE, len(HELL_CUSTOMERS))
+    page = HELL_CUSTOMERS[start:end]
+    next_cursor = end if end < len(HELL_CUSTOMERS) else None
+    return {
+        "data": page,
+        "next_cursor": next_cursor,
+        "has_more": next_cursor is not None,
+    }
+
+
+# --- Orders: eventual consistency (cursor returns different data each time) ---
+@app.get("/hell/orders")
+def hell_orders(
+    request: Request,
+    cursor: int = Query(0, ge=0),
+):
+    verify_hmac(request)
+
+    # Eventual consistency: randomly reorder results based on query counter
+    # Same cursor might return records in different order between calls
+    client_id = request.headers.get("X-Api-Key", "unknown")
+    call_num = _hell_orders_query_counter.get(client_id, 0)
+    _hell_orders_query_counter[client_id] = call_num + 1
+
+    # Shuffle data every 3 calls (simulates eventual consistency)
+    data = list(HELL_ORDERS)
+    if call_num % 3 == 0:
+        # Re-sort by different criteria each time
+        if call_num % 6 == 0:
+            data.sort(key=lambda x: x["id"])  # by ID
+        else:
+            data.sort(key=lambda x: x["total"], reverse=True)  # by total desc
+
+    # Now paginate the (possibly reordered) data
+    start = cursor
+    end = min(start + PAGE_SIZE, len(data))
+    page = data[start:end]
+    next_cursor = end if end < len(data) else None
+
+    return {
+        "data": page,
+        "offset": cursor,
+        "limit": PAGE_SIZE,
+        "total_count": len(data),
+        "next_cursor": next_cursor,
+        "has_more": next_cursor is not None,
+    }
+
+
+# --- Events: random type drift (amount field is int, string, or null) ---
+@app.get("/hell/events")
+def hell_events(request: Request, page: int = Query(1, ge=1)):
+    verify_hmac(request)
+    start = (page - 1) * PAGE_SIZE
+    end = min(start + PAGE_SIZE, len(HELL_EVENTS))
+    page_data = HELL_EVENTS[start:end]
+    total_pages = math.ceil(len(HELL_EVENTS) / PAGE_SIZE)
+
+    headers = {}
+    links = []
+    if page < total_pages:
+        next_url = f"/hell/events?page={page + 1}"
+        links.append(f'<{next_url}>; rel="next"')
+    if page > 1:
+        prev_url = f"/hell/events?page={page - 1}"
+        links.append(f'<{prev_url}>; rel="prev"')
+    links.append(f'</hell/events?page={total_pages}>; rel="last"')
+    links.append(f'</hell/events?page=1>; rel="first"')
     headers["Link"] = ", ".join(links)
 
     return JSONResponse(

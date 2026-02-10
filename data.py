@@ -155,3 +155,88 @@ def generate_events(count: int, max_customer_id: int, nightmare: bool = False) -
         }
         events.append(e)
     return events
+
+
+def generate_hell_customers(count: int) -> list[dict]:
+    """Hell mode: customers with soft deletes (no updated_at on deleted records)."""
+    rng = _make_rng(SEED + 3)
+    customers = []
+    for i in range(count):
+        c = {
+            "id": i + 1,
+            "first_name": rng.choice(FIRST_NAMES),
+            "last_name": rng.choice(LAST_NAMES),
+            "email": f"user{i+1}@example.com",
+            "address": {
+                "street": f"{rng.randint(1, 9999)} {rng.choice(STREETS)}",
+                "city": rng.choice(CITIES),
+                "state": rng.choice(["CA", "NY", "TX", "WA", "CO", "IL", "FL", "GA", "MA", "OR"]),
+                "zip": f"{rng.randint(10000, 99999)}",
+            },
+            "created_at": (BASE_DATE + timedelta(hours=i * 3)).isoformat(),
+        }
+        # Soft delete: ~15% of records are marked deleted (no updated_at!)
+        if i % 7 == 0:
+            c["is_deleted"] = True
+            # CRITICAL: no updated_at for deleted records = incremental syncs miss them
+        else:
+            c["updated_at"] = (BASE_DATE + timedelta(hours=i * 3, minutes=rng.randint(0, 59))).isoformat()
+        customers.append(c)
+    return customers
+
+
+def generate_hell_orders(count: int, max_customer_id: int) -> list[dict]:
+    """Hell mode: orders with eventual consistency (cursor returns different data each time)."""
+    rng = _make_rng(SEED + 4)
+    orders = []
+    for i in range(count):
+        num_items = rng.randint(1, 5)
+        items = []
+        for _ in range(num_items):
+            product, price = rng.choice(PRODUCTS)
+            qty = rng.randint(1, 3)
+            items.append({"product": product, "unit_price": price, "quantity": qty})
+
+        total = round(sum(it["unit_price"] * it["quantity"] for it in items), 2)
+
+        o = {
+            "id": i + 1,
+            "customer_id": rng.randint(1, max_customer_id),
+            "status": rng.choice(["pending", "shipped", "delivered", "cancelled"]),
+            "line_items": items,
+            "total": total,
+            "currency": "USD",
+            "created_at": (BASE_DATE + timedelta(hours=i * 2, minutes=rng.randint(0, 59))).isoformat(),
+        }
+        orders.append(o)
+    return orders
+
+
+def generate_hell_events(count: int, max_customer_id: int) -> list[dict]:
+    """Hell mode: events with random type drift (amount field is int, string, or null randomly)."""
+    rng = _make_rng(SEED + 5)
+    events = []
+    for i in range(count):
+        event_type = rng.choice(EVENT_TYPES)
+
+        e = {
+            "id": i + 1,
+            "event_type": event_type,
+            "user_id": rng.randint(1, max_customer_id),
+            "timestamp": (BASE_DATE + timedelta(minutes=i * 5, seconds=rng.randint(0, 59))).isoformat(),
+        }
+
+        # CRITICAL: amount field has random type
+        # 1/3 chance: integer (correct type)
+        # 1/3 chance: stringified integer
+        # 1/3 chance: null
+        variant = i % 3
+        if variant == 0:
+            e["amount"] = rng.randint(1, 1000)  # int
+        elif variant == 1:
+            e["amount"] = str(rng.randint(1, 1000))  # string
+        else:
+            e["amount"] = None  # null
+
+        events.append(e)
+    return events
